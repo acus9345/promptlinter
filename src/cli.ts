@@ -32,6 +32,12 @@ Options
 Exit codes: 0 no errors, 1 errors (or too many warnings), 2 bad usage or no files found.
 `;
 
+async function readStdin(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 async function main(): Promise<number> {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
@@ -72,7 +78,7 @@ async function main(): Promise<number> {
   const number = (flag: string, value: string | undefined) => {
     if (value === undefined) return undefined;
     const n = Number(value);
-    if (!Number.isInteger(n) || n < 0) throw new UsageError(`${flag} must be a whole number.`);
+    if (!value.trim() || !Number.isInteger(n) || n < 0) throw new UsageError(`${flag} must be a whole number.`);
     return n;
   };
   const maxTokens = number("--max-tokens", values["max-tokens"]);
@@ -92,7 +98,7 @@ async function main(): Promise<number> {
   let results: FileResult[];
   if (values.stdin) {
     const file = values["stdin-filename"] ?? "<stdin>";
-    results = [{ file, diagnostics: lint(readFileSync(0, "utf8"), mergeOptions(optionsFor(config, file), overrides)) }];
+    results = [{ file, diagnostics: lint(await readStdin(), mergeOptions(optionsFor(config, file), overrides)) }];
   } else {
     const found = await lintFiles(positionals, { cwd, config, overrides });
     for (const p of found.unmatched) process.stderr.write(`promptlinter: no prompt files match "${p}"\n`);

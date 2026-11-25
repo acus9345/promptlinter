@@ -69,6 +69,25 @@ describe("syntax rules", () => {
     assert.deepEqual(rules(text, { syntax: "fstring", variables: ["question"] }), []);
     assert.deepEqual(rules("{question} {other}", { syntax: "fstring", variables: ["question"] }), ["variables/undefined"]);
   });
+
+  it("handles Handlebars block comments, quoted args, and custom block helpers", () => {
+    assert.deepEqual(rules("{{!-- ignore {{foo}} and }} --}}Hello {{ name }}", { variables: ["name"] }), []);
+    assert.deepEqual(rules("{{! unclosed comment", { variables: ["name"] }), ["syntax/unclosed-tag", "variables/unused"]);
+    assert.deepEqual(rules('{{join items sep=", foo"}}', { variables: ["items"] }), []);
+    assert.deepEqual(rules("{{#section item}}{{item}}{{/section}}", { variables: ["item"] }), []);
+  });
+
+  it("handles Jinja is-not tests, with-equality, import-with-context, and scientific numbers", () => {
+    const text = [
+      "{% from 'macros.j2' import render with context %}",
+      "{% with ok = (a == b) %}",
+      "{% if user is not defined %}{{ render(1e5) }}{% endif %}",
+      "{% endwith %}",
+    ].join("\n");
+    assert.deepEqual(rules(text, { variables: ["a", "b", "user"] }), []);
+    assert.deepEqual(rules("{# example: ${foo} #}\nHello {{ name }}", { variables: ["name"] }), []);
+    assert.deepEqual(rules("Count: ${count + 1e3}", { variables: ["count"] }), []);
+  });
 });
 
 describe("variable rules", () => {
@@ -112,6 +131,12 @@ describe("variable rules", () => {
     const r = lint(yamlList);
     assert.deepEqual(r.map((d) => d.rule), ["variables/unused", "variables/undefined"]);
     assert.equal(r[0]!.line, 5); // points at "city" in the frontmatter
+    const unusedName = lint("---\nname: greet\nvariables:\n  - name\n  - city\n---\nHi {{ city }}");
+    assert.equal(unusedName[0]!.line, 4); // points at "- name", not "name: greet"
+    const unindented = "---\nvariables:\n- a # first\n- b\n---\n{{a}} {{b}}";
+    assert.deepEqual(rules(unindented), []);
+    assert.deepEqual(rules("---\nvariables: [a, b] # inline comment\n---\n{{a}}{{b}}"), []);
+    assert.deepEqual(rules("---\n---\nHello {{a}}", { variables: ["a"] }), []);
     const prompty = "---\ninputs:\n  question:\n    type: string\n  context:\n    type: string\n---\n{{question}} {{context}}";
     assert.deepEqual(rules(prompty), []);
     assert.deepEqual(rules("---\nvariables: [a, b]\n---\n{{a}}{{b}}"), []);
@@ -141,6 +166,7 @@ describe("structure rules", () => {
 
   it("finds unclosed code fences", () => {
     assert.deepEqual(rules("Example:\n```json\n{}\n"), ["structure/unclosed-code-fence"]);
+    assert.deepEqual(rules("```foo``` is inline code, not a fence.\nAnd ``use `TODO` here`` safely."), []);
   });
 
   it("finds duplicate instructions", () => {
@@ -149,6 +175,9 @@ describe("structure rules", () => {
     assert.equal(d[0]!.line, 3);
     assert.match(d[0]!.message, /line 1/);
     assert.deepEqual(rules("Short line\nShort line"), []);
+    // Lines differing only in template tags are not duplicates.
+    assert.deepEqual(rules("- Summarize {{ first_doc }} in one clear paragraph.\n- Summarize {{ second_doc }} in one clear paragraph."), []);
+    assert.deepEqual(rules("- Summarize {{ first_doc }} in one clear paragraph.\n- Summarize {{ first_doc }} in one clear paragraph."), ["structure/duplicate-line"]);
   });
 });
 
@@ -160,6 +189,7 @@ describe("content rules", () => {
 
   it("finds secrets, even in code blocks", () => {
     assert.deepEqual(rules("Use key " + "sk-proj-" + "abcdefghijklmnopqrstuvwxyz".repeat(2)), ["content/secret"]);
+    assert.deepEqual(rules("Use key " + "sk-ant-api03-" + "a".repeat(30)), ["content/secret"]);
     assert.deepEqual(rules("```\nAKIAABCDEFGHIJKLMNOP\n```"), ["content/secret"]);
     assert.deepEqual(rules("ghp_" + "a".repeat(36)), ["content/secret"]);
   });
@@ -167,6 +197,7 @@ describe("content rules", () => {
   it("finds leftover placeholders and TODOs", () => {
     assert.deepEqual(rules("Example: [insert example here]"), ["content/leftover-placeholder"]);
     assert.deepEqual(rules("Sign as <your name>."), ["content/leftover-placeholder"]);
+    assert.deepEqual(rules("Sign as <your-name> or <insert_here>."), ["content/leftover-placeholder", "content/leftover-placeholder"]);
     assert.deepEqual(rules("Key: YOUR_API_KEY"), ["content/leftover-placeholder"]);
     assert.deepEqual(rules("Contact <YOUR_EMAIL>"), ["content/leftover-placeholder"]);
     assert.deepEqual(rules("TODO: add examples"), ["content/todo"]);
@@ -219,5 +250,7 @@ describe("auto-detection", () => {
   it("treats {{json}} as escaped braces in LangChain-style templates", () => {
     const text = 'Translate {input_language} to {output_language}.\nRespond like {{"translation": "..."}}.\nText: {text}';
     assert.deepEqual(rules(text, { variables: ["input_language", "output_language", "text"] }), []);
+    const nested = 'Respond like {{"answer": "{answer}"}}.';
+    assert.deepEqual(rules(nested, { variables: ["answer"] }), []);
   });
 });

@@ -29,7 +29,7 @@ export interface SyntaxProblem {
 }
 
 const JINJA_KEYWORDS = new Set([
-  "and", "or", "not", "in", "is", "if", "else", "true", "false", "none", "True", "False", "None", "loop", "self", "super", "varargs", "kwargs",
+  "and", "or", "not", "in", "is", "if", "else", "true", "false", "none", "null", "undefined", "True", "False", "None", "loop", "self", "super", "varargs", "kwargs",
 ]);
 const HANDLEBARS_BLOCKS = new Set(["if", "each", "unless", "with", "let", "each-in"]);
 const JINJA_BLOCKS = new Set(["if", "for", "block", "macro", "call", "filter", "with", "raw", "autoescape", "trans", "set"]);
@@ -40,7 +40,7 @@ const JINJA_BLOCKS = new Set(["if", "for", "block", "macro", "call", "filter", "
  */
 export function expressionVars(expr: string): string[] {
   const vars: string[] = [];
-  const re = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_$@][\w$]*|\S/g;
+  const re = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|0[xXbBoO][\da-fA-F_]+|\d[\d_]*(?:\.[\d_]+)?(?:[eE][+-]?\d+)?|[A-Za-z_$@][\w$]*|\S/g;
   let prev = "";
   let m: RegExpExecArray | null;
   while ((m = re.exec(expr))) {
@@ -51,8 +51,8 @@ export function expressionVars(expr: string): string[] {
     // A keyword argument name: `fn(width=80)`.
     const isKwarg = /^\s*=(?!=)/.test(expr.slice(re.lastIndex)) && /[(,]\s*$/.test(expr.slice(0, m.index));
     if (isIdent && !afterDot && !afterPipe && !isKwarg && !JINJA_KEYWORDS.has(tok) && tok !== "this") vars.push(tok);
-    // `is defined` tests and filter names are not variables either.
-    prev = tok === "is" ? "|" : tok;
+    // `is defined` / `is not defined` tests and filter names are not variables either.
+    prev = tok === "is" || (afterPipe && tok === "not") ? "|" : tok;
   }
   return [...new Set(vars)];
 }
@@ -60,7 +60,7 @@ export function expressionVars(expr: string): string[] {
 /** Variables in a Handlebars argument list: `helper a "lit" b=c` → `a`, `c`. */
 function handlebarsArgs(args: string): string[] {
   const vars: string[] = [];
-  for (const tok of args.match(/"[^"]*"|'[^']*'|\S+/g) ?? []) {
+  for (const tok of args.match(/(?:[A-Za-z_$][\w$-]*=)?(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\S+/g) ?? []) {
     if (/^["']/.test(tok) || /^[\d.-]+$/.test(tok) || tok.startsWith("@") || tok.startsWith("..") || tok === "this" || tok === "as") continue;
     if (/^\|.*\|$/.test(tok)) continue;
     const value = tok.includes("=") ? tok.slice(tok.indexOf("=") + 1) : tok;
@@ -78,18 +78,20 @@ function mustacheTag(inner: string, start: number, end: number, raw: string): Ta
   if (body.startsWith("#") || body.startsWith("^")) {
     const [word = "", ...rest] = body.slice(1).trim().split(/\s+/);
     const args = rest.join(" ");
-    if (HANDLEBARS_BLOCKS.has(word) && args) {
+    if (HANDLEBARS_BLOCKS.has(word)) {
+      if (!args) return { ...base, kind: "open", block: word };
       const locals = /\bas\s+\|([^|]+)\|/.exec(args)?.[1]?.trim().split(/\s+/) ?? [];
       return { ...base, kind: "open", block: word, vars: handlebarsArgs(args.replace(/\bas\s+\|[^|]+\|/, "")), locals };
     }
     if (word.startsWith("*")) return { ...base, kind: "open", block: word };
+    if (rest.length > 0) return { ...base, kind: "open", block: word, vars: handlebarsArgs(args) };
     // A Mustache section: {{#items}}...{{/items}}
     return { ...base, kind: "open", block: word, vars: handlebarsArgs(word) };
   }
   if (body.startsWith("/")) return { ...base, kind: "close", block: body.slice(1).trim() };
   if (body === "else" || body.startsWith("else ") || body === "^") return { ...base, kind: "else", vars: handlebarsArgs(body.replace(/^else\s*(?:if\s+)?/, "")) };
   const expr = body.replace(/^&/, "").trim();
-  const tokens = expr.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
+  const tokens = expr.match(/(?:[A-Za-z_$][\w$-]*=)?(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\S+/g) ?? [];
   // `helper arg1 arg2`: the first word is a helper, not a variable.
   const vars = tokens.length > 1 && /^[A-Za-z_$][\w$-]*$/.test(tokens[0]!) ? handlebarsArgs(tokens.slice(1).join(" ")) : handlebarsArgs(expr);
   return { ...base, kind: "var", vars };
@@ -121,12 +123,13 @@ function jinjaStatement(inner: string, start: number, end: number, raw: string):
     return { ...base, kind: "open", block: "macro", locals: [...locals, "caller", "varargs", "kwargs"], defines: m ? [m[1]!] : [] };
   }
   if (word === "with") {
-    const locals = [...rest.matchAll(/(\w+)\s*=/g)].map((m) => m[1]!);
-    return { ...base, kind: "open", block: "with", vars: expressionVars(rest.replace(/(\w+)\s*=(?!=)/g, " ")), locals };
+    const locals = [...rest.matchAll(/(?<![=!<>])(\w+)\s*=(?!=)/g)].map((m) => m[1]!);
+    return { ...base, kind: "open", block: "with", vars: expressionVars(rest.replace(/(?<![=!<>])(\w+)\s*=(?!=)/g, " ")), locals };
   }
   if (word === "import" || word === "from") {
-    const alias = /\bas\s+(\w+)/.exec(rest)?.[1];
-    const names = word === "from" ? (/\bimport\s+(.+)$/.exec(rest)?.[1] ?? "").split(",").map((s) => s.trim().split(/\s+as\s+/).at(-1)!.trim()) : [];
+    const clean = rest.replace(/\s+(?:with|without)\s+context\s*$/, "");
+    const alias = /\bas\s+(\w+)/.exec(clean)?.[1];
+    const names = word === "from" ? (/\bimport\s+(.+)$/.exec(clean)?.[1] ?? "").split(",").map((s) => s.trim().split(/\s+as\s+/).at(-1)!.trim()) : [];
     return { ...base, kind: "statement", defines: [...names, ...(alias ? [alias] : [])].filter(Boolean) };
   }
   if (word === "include" || word === "extends") return { ...base, kind: "statement" };
@@ -148,6 +151,19 @@ export function scanDoubleBrace(text: string, jinja: boolean): { tags: Tag[]; pr
     const start = i + open;
     const kind = text[start + 1]!;
     const triple = kind === "{" && text[start + 2] === "{";
+    if (kind === "{" && !triple && text.startsWith("!--", start + 2)) {
+      const end = text.indexOf("--}}", start + 5);
+      if (end === -1) {
+        const lineEnd = text.indexOf("\n", start);
+        problems.push({ kind: "unclosed", start, end: lineEnd === -1 ? text.length : lineEnd, message: `"{{!--" is never closed with "--}}".`, vars: [] });
+        i = start + 5;
+        continue;
+      }
+      const tagEnd = end + 4;
+      tags.push({ syntax: "mustache", kind: "comment", vars: [], locals: [], defines: [], raw: text.slice(start, tagEnd), start, end: tagEnd });
+      i = tagEnd;
+      continue;
+    }
     const close = kind === "{" ? (triple ? "}}}" : "}}") : kind === "%" ? "%}" : "#}";
     const innerStart = start + (triple ? 3 : 2);
     const end = text.indexOf(close, innerStart);
@@ -156,12 +172,13 @@ export function scanDoubleBrace(text: string, jinja: boolean): { tags: Tag[]; pr
     const nextOpenAt = nextOpen === -1 ? -1 : innerStart + nextOpen;
     if (end === -1 || (nextOpenAt !== -1 && nextOpenAt < end)) {
       const lineEnd = text.indexOf("\n", start);
+      const isComment = kind === "{" && text[innerStart] === "!";
       problems.push({
         kind: "unclosed",
         start,
         end: lineEnd === -1 ? text.length : lineEnd,
         message: `"${text.slice(start, innerStart)}" is never closed with "${close}".`,
-        vars: kind === "{" ? expressionVars(text.slice(innerStart, lineEnd === -1 ? text.length : lineEnd)) : [],
+        vars: kind === "{" && !isComment ? expressionVars(text.slice(innerStart, lineEnd === -1 ? text.length : lineEnd)) : [],
       });
       i = innerStart;
       continue;
@@ -244,15 +261,14 @@ export function detectSyntaxes(text: string, prose: string): Set<Syntax> {
   const filter = doubles.some((inner) => !/^\s*[#^/!>]/.test(inner) && /(?:^|[^|])\|(?:[^|]|$)/.test(inner));
   if (/\{%/.test(text) || /\{#[\s\S]*?#\}/.test(text) || filter) found.add("jinja");
   else if (doubles.length > 0 || text.includes("{{")) found.add("mustache");
-  if (prose.includes("${")) found.add("js");
-  const withoutDouble = prose.replace(/\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}/g, (s) => " ".repeat(s.length));
-  if (scanFString(withoutDouble).length > 0) {
+  const withoutDouble = prose.replace(/\{\{!--[\s\S]*?--\}\}|\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}|\{#[\s\S]*?#\}/g, (s) => s.replace(/[^\n]/g, " "));
+  if (withoutDouble.includes("${")) found.add("js");
+  const jsonDoubles = found.has("mustache") && !found.has("jinja") && doubles.length > 0 && doubles.every((inner) => /^\s*["'{[]/.test(inner));
+  if (scanFString(jsonDoubles ? prose : withoutDouble).length > 0) {
     found.add("fstring");
     // In f-string templates `{{"key": "..."}}` is an escaped brace, not a tag: drop the
     // double-brace syntax when none of its tags start like an expression.
-    if (found.has("mustache") && doubles.length > 0 && doubles.every((inner) => /^\s*["'{[]/.test(inner))) {
-      found.delete("mustache");
-    }
+    if (jsonDoubles) found.delete("mustache");
   }
   return found;
 }

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { globToRegExp, lintFiles } from "../dist/index.js";
+import { globToRegExp, lintFiles, optionsFor } from "../dist/index.js";
 
 const cli = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "cli.js");
 
@@ -40,6 +40,11 @@ describe("globToRegExp()", () => {
     assert.ok(globToRegExp("file?.md").test("file1.md"));
     assert.ok(!globToRegExp("file?.md").test("file10.md"));
   });
+
+  it("handles unclosed braces without throwing", () => {
+    assert.ok(globToRegExp("prompts/{a,b").test("prompts/{a,b"));
+    assert.ok(!globToRegExp("prompts/{a,b").test("prompts/a"));
+  });
 });
 
 describe("lintFiles()", () => {
@@ -55,6 +60,9 @@ describe("lintFiles()", () => {
       config: { overrides: [{ files: "*.prompt", variables: ["user"], rules: { "style/shouting": "off" } }] },
     });
     assert.deepEqual(results[0]!.diagnostics, []);
+    const cfg = { overrides: [{ files: "prompts/**", variables: ["name"] }] };
+    assert.deepEqual(optionsFor(cfg, "./prompts/good.md").variables, ["name"]);
+    assert.deepEqual(optionsFor(cfg, join("prompts", "good.md")).variables, ["name"]);
   });
 });
 
@@ -117,6 +125,8 @@ describe("cli", () => {
   it("exits 2 for unmatched paths and bad flags", () => {
     assert.equal(run(["nope/*.prompt"], dir).code, 2);
     assert.equal(run(["--format", "xml"], dir).code, 2);
+    assert.equal(run(["--max-warnings", ""], dir).code, 2);
+    assert.equal(run(["--config", ""], dir).code, 2);
     assert.equal(run(["--nope"], dir).code, 2);
   });
 

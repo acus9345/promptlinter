@@ -110,10 +110,10 @@ export function lint(text: string, options: LintOptions = {}): Diagnostic[] {
     tags.push(...r.tags);
     problems.push(...r.problems);
   }
-  const proseNoDouble = prose.replace(/\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}|\{#[\s\S]*?#\}/g, (s) => s.replace(/[^\n]/g, " "));
-  if (syntaxes.has("fstring")) tags.push(...scanFString(explicit ? doc : proseNoDouble));
+  const proseNoDouble = prose.replace(/\{\{!--[\s\S]*?--\}\}|\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}|\{#[\s\S]*?#\}/g, (s) => s.replace(/[^\n]/g, " "));
+  if (syntaxes.has("fstring")) tags.push(...scanFString(explicit ? doc : syntaxes.has("jinja") || syntaxes.has("mustache") ? proseNoDouble : prose));
   if (syntaxes.has("js")) {
-    const r = scanJs(explicit ? doc : prose);
+    const r = scanJs(explicit ? doc : proseNoDouble);
     tags.push(...r.tags);
     problems.push(...r.problems);
   }
@@ -173,7 +173,9 @@ export function lint(text: string, options: LintOptions = {}): Diagnostic[] {
     }
     for (const name of declared) {
       if (usedAnywhere.has(name) || defined.has(name)) continue;
-      const at = fm.end > 0 ? text.slice(0, fm.end).search(new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`)) : -1;
+      const at =
+        fm.positions?.get(name) ??
+        (fm.end > 0 ? text.slice(0, fm.end).search(new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`)) : -1);
       report("variables/unused", Math.max(at, 0), at >= 0 ? at + name.length : 0, `"${name}" is declared but never used.`);
     }
   }
@@ -195,6 +197,10 @@ export function lint(text: string, options: LintOptions = {}): Diagnostic[] {
     report("variables/inconsistent-naming", tag.start, tag.end, `Variables mix camelCase (${camel.slice(0, 3).join(", ")}) and snake_case (${snake.slice(0, 3).join(", ")}).`);
   }
 
+  // Preserve non-comment template tags when checking for duplicate lines so lines differing only in {{var}} are distinct.
+  let proseForDupes = prose;
+  for (const t of tags) if (t.kind === "comment") proseForDupes = blank(proseForDupes, t.start, t.end);
+
   // From here on, rules look at prose without template tags.
   for (const t of tags) prose = blank(prose, t.start, t.end);
 
@@ -207,8 +213,15 @@ export function lint(text: string, options: LintOptions = {}): Diagnostic[] {
   const xml: Array<{ name: string; start: number; end: number; raw: string }> = [];
   for (const m of prose.matchAll(/<(\/?)([A-Za-z][\w.:-]*)(\s[^<>]*?)?(\/?)>/g)) {
     const [raw, slash, name, , selfClose] = m;
-    // <YOUR_NAME> is a leftover placeholder, not a section.
-    if (selfClose || name!.length < 2 || VOID_ELEMENTS.has(name!.toLowerCase()) || (/^[A-Z0-9_]+$/.test(name!) && name!.includes("_")) || /^(?:your|insert)$/i.test(name!)) continue;
+    // <YOUR_NAME> or <your-name> is a leftover placeholder, not a section.
+    if (
+      selfClose ||
+      name!.length < 2 ||
+      VOID_ELEMENTS.has(name!.toLowerCase()) ||
+      (/^[A-Z0-9_]+$/.test(name!) && name!.includes("_")) ||
+      /^(?:your|insert)(?:$|[-_])/i.test(name!)
+    )
+      continue;
     const start = m.index!;
     const end = start + raw.length;
     if (!slash) {
@@ -225,7 +238,7 @@ export function lint(text: string, options: LintOptions = {}): Diagnostic[] {
   for (const t of xml) report("structure/unbalanced-xml", t.start, t.end, `"${t.raw}" is never closed with </${t.name}>.`);
 
   const seen = new Map<string, number>();
-  for (const m of prose.matchAll(/^.*$/gm)) {
+  for (const m of proseForDupes.matchAll(/^.*$/gm)) {
     const key = m[0]
       .trim()
       .replace(/^(?:[-*+>]|\d+[.)])\s+/, "")
@@ -242,8 +255,15 @@ export function lint(text: string, options: LintOptions = {}): Diagnostic[] {
   }
 
   // --- content ---------------------------------------------------------------
+  const secrets: Array<[number, number]> = [];
   for (const [re, what] of SECRETS) {
-    for (const m of doc.matchAll(re)) report("content/secret", m.index!, m.index! + m[0].length, `This looks like ${what}. Don't put secrets in prompts: they end up in logs, traces and model providers' systems.`);
+    for (const m of doc.matchAll(re)) {
+      const start = m.index!;
+      const end = start + m[0].length;
+      if (secrets.some(([s, e]) => start < e && end > s)) continue;
+      secrets.push([start, end]);
+      report("content/secret", start, end, `This looks like ${what}. Don't put secrets in prompts: they end up in logs, traces and model providers' systems.`);
+    }
   }
   const leftovers: Array<[number, number]> = [];
   for (const re of LEFTOVER) {

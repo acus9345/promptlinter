@@ -28,6 +28,8 @@ export interface Frontmatter {
   end: number;
   /** Variables declared as `variables`, `input_variables` or Prompty `inputs`. */
   variables: string[] | undefined;
+  /** Character offset in the source text for each declared variable. */
+  positions?: ReadonlyMap<string, number>;
 }
 
 /**
@@ -36,36 +38,63 @@ export interface Frontmatter {
  * `input_variables:`, or the keys of a Prompty `inputs:` mapping.
  */
 export function readFrontmatter(text: string): Frontmatter {
-  const m = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text);
+  const m = /^\uFEFF?---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*(?:\r?\n|$)/.exec(text);
   if (!m) return { end: 0, variables: undefined };
-  const lines = m[1]!.split(/\r?\n/);
+  const body = m[1] ?? "";
+  const lines = body.split(/\r?\n/);
+  // Find byte/char offset of each line in `text` for accurate diagnostics.
+  const bodyStart = text.indexOf("\n") + 1;
+  const lineStarts: number[] = [];
+  let pos = bodyStart;
+  const rawLines = body.split("\n");
+  for (const raw of rawLines) {
+    lineStarts.push(pos);
+    pos += raw.length + 1;
+  }
+
   let variables: string[] | undefined;
+  const positions = new Map<string, number>();
   for (let i = 0; i < lines.length; i++) {
-    const head = /^(variables|input_variables|inputs)\s*:\s*(.*)$/.exec(lines[i]!);
+    const line = lines[i]!;
+    const head = /^(variables|input_variables|inputs)\s*:\s*(.*)$/.exec(line);
     if (!head) continue;
     variables ??= [];
+    const lineStart = lineStarts[i]!;
     const inline = head[2]!.trim();
     if (inline.startsWith("[")) {
-      for (const v of inline.replace(/^\[|\]$/g, "").split(",")) {
+      const cleaned = inline.replace(/^\[/, "").replace(/\](?:\s*#.*)?$/, "");
+      let searchFrom = line.indexOf("[") + 1;
+      for (const v of cleaned.split(",")) {
         const name = v.trim().replace(/^["']|["']$/g, "");
-        if (name) variables.push(name);
+        if (name) {
+          variables.push(name);
+          const idx = line.indexOf(name, searchFrom);
+          if (idx >= 0) {
+            if (!positions.has(name)) positions.set(name, lineStart + idx);
+            searchFrom = idx + name.length;
+          }
+        }
       }
       continue;
     }
     // Indented block: "- name" items or "name:" mapping keys at the first indent level.
     let indent: number | undefined;
     for (let j = i + 1; j < lines.length; j++) {
-      const line = lines[j]!;
-      if (!line.trim()) continue;
-      const lead = /^\s*/.exec(line)![0].length;
-      if (lead === 0) break;
+      const sub = lines[j]!;
+      if (!sub.trim() || sub.trimStart().startsWith("#")) continue;
+      const lead = /^\s*/.exec(sub)![0].length;
+      if (lead === 0 && !sub.startsWith("-")) break;
+      if (indent !== undefined && lead < indent) break;
       indent ??= lead;
       if (lead !== indent) continue;
-      const item = /^\s*-\s*["']?([\w.-]+)["']?\s*$/.exec(line) ?? /^\s*["']?([\w.-]+)["']?\s*:/.exec(line);
-      if (item) variables.push(item[1]!);
+      const item = /^\s*-\s*["']?([\w.-]+)["']?(?:\s+#.*)?\s*$/.exec(sub) ?? /^\s*["']?([\w.-]+)["']?\s*:/.exec(sub);
+      if (item) {
+        variables.push(item[1]!);
+        if (!positions.has(item[1]!)) positions.set(item[1]!, lineStarts[j]! + sub.indexOf(item[1]!, lead));
+      }
     }
   }
-  return { end: m[0].length, variables };
+  return { end: m[0].length, variables, positions };
 }
 
 /**
@@ -88,13 +117,16 @@ export function maskCode(text: string): { masked: string; fences: Array<[number,
       }
     } else {
       const start = /^ {0,3}(`{3,}|~{3,})/.exec(line);
-      if (start) open = { marker: start[1]!, start: m.index };
+      // Backtick code fences cannot have backticks in their info string (e.g. ```foo``` is inline code).
+      if (start && !(start[1]![0] === "`" && line.slice(start[0].length).includes("`"))) {
+        open = { marker: start[1]!, start: m.index };
+      }
     }
     if (m[0].length === 0) lineRe.lastIndex++;
   }
   const unclosedFence = open?.start;
   if (open) fences.push([open.start, text.length]);
   for (const [s, e] of fences) masked = blank(masked, s, e);
-  masked = masked.replace(/(`+)([^`\n]+?)\1/g, (s) => " ".repeat(s.length));
+  masked = masked.replace(/(?<!`)(`+)(?!`)([^\n]+?)(?<!`)\1(?!`)/g, (s) => " ".repeat(s.length));
   return { masked, fences, unclosedFence };
 }

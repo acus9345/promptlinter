@@ -62,7 +62,7 @@ export async function loadConfig(cwd: string, explicit?: string): Promise<{ conf
     if (path.endsWith("package.json")) return check((parsed as { promptlinter?: unknown }).promptlinter ?? {}, path);
     return check(parsed, path);
   };
-  if (explicit) {
+  if (explicit !== undefined) {
     const path = resolve(cwd, explicit);
     if (!existsSync(path)) throw new Error(`Config file not found: ${explicit}`);
     return { config: await load(path), path };

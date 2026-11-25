@@ -27,32 +27,38 @@ const PROMPT_EXTENSIONS = /\.(?:prompt|prompty|md|txt|hbs|mustache|j2|jinja|jinj
 
 /** Converts a glob (`*`, `**`, `?`, `{a,b}`) to a regular expression over `/`-separated paths. */
 export function globToRegExp(glob: string): RegExp {
-  let re = "";
-  let braces = 0;
+  const parts: string[] = [];
+  const openBraces: Array<{ start: number; commas: number[] }> = [];
   for (let i = 0; i < glob.length; i++) {
     const c = glob[i]!;
     if (c === "*") {
       if (glob[i + 1] === "*") {
         // "**/" matches zero or more directories.
         if (glob[i + 2] === "/") {
-          re += "(?:.*/)?";
+          parts.push("(?:.*/)?");
           i += 2;
         } else {
-          re += ".*";
+          parts.push(".*");
           i++;
         }
-      } else re += "[^/]*";
-    } else if (c === "?") re += "[^/]";
+      } else parts.push("[^/]*");
+    } else if (c === "?") parts.push("[^/]");
     else if (c === "{") {
-      braces++;
-      re += "(?:";
-    } else if (c === "}" && braces > 0) {
-      braces--;
-      re += ")";
-    } else if (c === "," && braces > 0) re += "|";
-    else re += c.replace(/[.+^$()|[\]\\]/g, "\\$&");
+      openBraces.push({ start: parts.length, commas: [] });
+      parts.push("(?:");
+    } else if (c === "}" && openBraces.length > 0) {
+      openBraces.pop();
+      parts.push(")");
+    } else if (c === "," && openBraces.length > 0) {
+      openBraces.at(-1)!.commas.push(parts.length);
+      parts.push("|");
+    } else parts.push(c.replace(/[.+^$()|[\]\\]/g, "\\$&"));
   }
-  return new RegExp(`^${re}$`);
+  for (const brace of openBraces) {
+    parts[brace.start] = "\\{";
+    for (const idx of brace.commas) parts[idx] = ",";
+  }
+  return new RegExp(`^${parts.join("")}$`);
 }
 
 export function toPosix(path: string): string {
@@ -61,7 +67,8 @@ export function toPosix(path: string): string {
 
 /** True when `path` (relative, `/`-separated) matches any of the globs. */
 export function matchesAny(path: string, globs: readonly string[]): boolean {
-  return globs.some((g) => globToRegExp(g.replace(/^\.\//, "")).test(path));
+  const normalized = toPosix(path).replace(/^\.\//, "");
+  return globs.some((g) => globToRegExp(toPosix(g).replace(/^\.\//, "")).test(normalized));
 }
 
 function walk(dir: string, root: string, ignore: readonly string[], out: string[]): void {
