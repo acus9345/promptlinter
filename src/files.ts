@@ -82,7 +82,7 @@ function walk(dir: string, root: string, ignore: readonly string[], out: string[
     const full = join(dir, entry.name);
     const rel = toPosix(relative(root, full));
     if (entry.isDirectory()) {
-      if (!matchesAny(`${rel}/`, ignore) && !matchesAny(`${rel}/x`, ignore)) walk(full, root, ignore, out);
+      if (!matchesAny(rel, ignore) && !matchesAny(`${rel}/`, ignore) && !matchesAny(`${rel}/x`, ignore)) walk(full, root, ignore, out);
     } else if (entry.isFile() && !matchesAny(rel, ignore)) {
       out.push(rel);
     }

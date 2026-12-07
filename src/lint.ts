@@ -1,5 +1,5 @@
 import { RULES, RULE_IDS, type RuleSetting, type Severity } from "./rules.js";
-import { detectSyntaxes, scanDoubleBrace, scanFString, scanJs, type Syntax, type SyntaxProblem, type Tag } from "./syntax.js";
+import { detectSyntaxes, scanDoubleBrace, scanFString, scanJs, stripDoubleBraceTags, type Syntax, type SyntaxProblem, type Tag } from "./syntax.js";
 import { blank, maskCode, Positions, readFrontmatter } from "./text.js";
 
 export interface LintOptions {
@@ -110,7 +110,7 @@ export function lint(text: string, options: LintOptions = {}): Diagnostic[] {
     tags.push(...r.tags);
     problems.push(...r.problems);
   }
-  const proseNoDouble = prose.replace(/\{\{!--[\s\S]*?--\}\}|\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}|\{#[\s\S]*?#\}/g, (s) => s.replace(/[^\n]/g, " "));
+  const proseNoDouble = stripDoubleBraceTags(prose);
   if (syntaxes.has("fstring")) tags.push(...scanFString(explicit ? doc : syntaxes.has("jinja") || syntaxes.has("mustache") ? proseNoDouble : prose));
   if (syntaxes.has("js")) {
     const r = scanJs(explicit ? doc : proseNoDouble);

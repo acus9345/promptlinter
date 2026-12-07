@@ -64,6 +64,16 @@ describe("lintFiles()", () => {
     assert.deepEqual(optionsFor(cfg, "./prompts/good.md").variables, ["name"]);
     assert.deepEqual(optionsFor(cfg, join("prompts", "good.md")).variables, ["name"]);
   });
+
+  it("ignores directories matched without trailing /**", async () => {
+    write("drafts/wip.prompt", "Hello {{ broken\n");
+    try {
+      const results = await lintFiles([], { cwd: dir, config: { ignore: ["drafts"] } });
+      assert.ok(!results.some((r) => r.file.startsWith("drafts/")));
+    } finally {
+      rmSync(join(dir, "drafts"), { recursive: true, force: true });
+    }
+  });
 });
 
 describe("cli", () => {

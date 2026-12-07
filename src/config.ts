@@ -5,7 +5,7 @@ import { matchesAny } from "./files.js";
 import { validateRules, type LintOptions } from "./lint.js";
 
 export interface Override extends LintOptions {
-  /** Globs (relative to the config file) this override applies to. */
+  /** Globs (relative to the working directory) this override applies to. */
   files: string | string[];
 }
 

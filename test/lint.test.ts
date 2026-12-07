@@ -52,6 +52,7 @@ describe("syntax rules", () => {
     assert.deepEqual(rules("{% if x %}{% endfor %}{% endif %}"), ["syntax/unbalanced-block"]);
     assert.deepEqual(rules("{% else %}"), ["syntax/unbalanced-block"]);
     assert.deepEqual(rules("{% raw %}{{ not a var {% if %}{% endraw %}"), []);
+    assert.deepEqual(rules("{% raw %}Use {literal} and ${env}{% endraw %}\nHello {{ name }}", { variables: ["name"] }), []);
     assert.deepEqual(rules("{# a comment #}{% set n = 3 %}{{ n }}"), []);
   });
 
@@ -72,8 +73,12 @@ describe("syntax rules", () => {
 
   it("handles Handlebars block comments, quoted args, and custom block helpers", () => {
     assert.deepEqual(rules("{{!-- ignore {{foo}} and }} --}}Hello {{ name }}", { variables: ["name"] }), []);
+    assert.deepEqual(rules("{{!-- {% if demo %} {# note #} --}}Hello {{ name }}", { variables: ["name"] }), []);
     assert.deepEqual(rules("{{! unclosed comment", { variables: ["name"] }), ["syntax/unclosed-tag", "variables/unused"]);
     assert.deepEqual(rules('{{join items sep=", foo"}}', { variables: ["items"] }), []);
+    assert.deepEqual(rules('{{join items "|"}}', { variables: ["items"] }), []);
+    assert.deepEqual(rules("{{#unless a}}1{{else unless b}}2{{/unless}}", { variables: ["a", "b"] }), []);
+    assert.deepEqual(rules("{{helper self=this}}"), []);
     assert.deepEqual(rules("{{#section item}}{{item}}{{/section}}", { variables: ["item"] }), []);
   });
 
@@ -87,6 +92,11 @@ describe("syntax rules", () => {
     assert.deepEqual(rules(text, { variables: ["a", "b", "user"] }), []);
     assert.deepEqual(rules("{# example: ${foo} #}\nHello {{ name }}", { variables: ["name"] }), []);
     assert.deepEqual(rules("Count: ${count + 1e3}", { variables: ["count"] }), []);
+    assert.deepEqual(rules('{% set ex = "{{lit}}" %}{{ ex }} {{ "}}" }}'), []);
+    assert.deepEqual(rules("{% if cond", { variables: ["cond"] }), ["syntax/unclosed-tag"]);
+    assert.deepEqual(rules("{% if cond\nhi{% endif %}", { variables: ["cond"] }), ["syntax/unclosed-tag", "syntax/unbalanced-block"]);
+    assert.deepEqual(rules("{% from 'a as b.j2' import helper %}{{ helper() }}"), []);
+    assert.deepEqual(rules("{% macro row(item, sep=', ') %}{{ item }}{{ sep }}{% endmacro %}{{ row(x) }}", { variables: ["x"] }), []);
   });
 });
 

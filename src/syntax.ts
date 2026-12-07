@@ -65,7 +65,7 @@ function handlebarsArgs(args: string): string[] {
     if (/^\|.*\|$/.test(tok)) continue;
     const value = tok.includes("=") ? tok.slice(tok.indexOf("=") + 1) : tok;
     const root = /^(?:this\.)?([A-Za-z_$][\w$-]*)/.exec(value.replace(/^\(/, ""));
-    if (root && !/^["']/.test(value) && root[1] !== "true" && root[1] !== "false" && root[1] !== "null") vars.push(root[1]!);
+    if (root && !/^["']/.test(value) && !["true", "false", "null", "undefined", "this"].includes(root[1]!)) vars.push(root[1]!);
   }
   return [...new Set(vars)];
 }
@@ -89,7 +89,7 @@ function mustacheTag(inner: string, start: number, end: number, raw: string): Ta
     return { ...base, kind: "open", block: word, vars: handlebarsArgs(word) };
   }
   if (body.startsWith("/")) return { ...base, kind: "close", block: body.slice(1).trim() };
-  if (body === "else" || body.startsWith("else ") || body === "^") return { ...base, kind: "else", vars: handlebarsArgs(body.replace(/^else\s*(?:if\s+)?/, "")) };
+  if (body === "else" || body.startsWith("else ") || body === "^") return { ...base, kind: "else", vars: handlebarsArgs(body.replace(/^else\s*(?:(?:if|unless)\s+)?/, "")) };
   const expr = body.replace(/^&/, "").trim();
   const tokens = expr.match(/(?:[A-Za-z_$][\w$-]*=)?(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\S+/g) ?? [];
   // `helper arg1 arg2`: the first word is a helper, not a variable.
@@ -119,7 +119,8 @@ function jinjaStatement(inner: string, start: number, end: number, raw: string):
   }
   if (word === "macro") {
     const m = /^(\w+)\s*\(([^)]*)\)/.exec(rest);
-    const locals = m ? m[2]!.split(",").map((s) => s.trim().replace(/=.*$/, "").trim()).filter(Boolean) : [];
+    const params = m?.[2] ? m[2].replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, "") : "";
+    const locals = params.split(",").map((s) => s.trim().replace(/=.*$/, "").trim()).filter((s) => /^\w+$/.test(s));
     return { ...base, kind: "open", block: "macro", locals: [...locals, "caller", "varargs", "kwargs"], defines: m ? [m[1]!] : [] };
   }
   if (word === "with") {
@@ -128,7 +129,7 @@ function jinjaStatement(inner: string, start: number, end: number, raw: string):
   }
   if (word === "import" || word === "from") {
     const clean = rest.replace(/\s+(?:with|without)\s+context\s*$/, "");
-    const alias = /\bas\s+(\w+)/.exec(clean)?.[1];
+    const alias = word === "import" ? /\bas\s+(\w+)/.exec(clean)?.[1] : undefined;
     const names = word === "from" ? (/\bimport\s+(.+)$/.exec(clean)?.[1] ?? "").split(",").map((s) => s.trim().split(/\s+as\s+/).at(-1)!.trim()) : [];
     return { ...base, kind: "statement", defines: [...names, ...(alias ? [alias] : [])].filter(Boolean) };
   }
@@ -138,6 +139,28 @@ function jinjaStatement(inner: string, start: number, end: number, raw: string):
     return { ...base, kind: "open", block: word, vars };
   }
   return { ...base, kind: "statement", vars: expressionVars(rest) };
+}
+
+function findTagClose(text: string, innerStart: number, close: string, jinja: boolean, skipQuotes: boolean): number {
+  let j = innerStart;
+  while (j < text.length) {
+    if (text.startsWith(close, j)) return j;
+    const ch = text[j]!;
+    if (skipQuotes && (ch === '"' || ch === "'")) {
+      let k = j + 1;
+      while (k < text.length && text[k] !== ch && text[k] !== "\n") {
+        if (text[k] === "\\" && k + 1 < text.length && text[k + 1] !== "\n") k += 2;
+        else k++;
+      }
+      if (k < text.length && text[k] === ch) {
+        j = k + 1;
+        continue;
+      }
+    }
+    if (text.startsWith("{{", j) || (jinja && text.startsWith("{%", j))) return -1;
+    j++;
+  }
+  return -1;
 }
 
 /** Finds `{{ }}`, `{{{ }}}`, `{% %}` and `{# #}` tags, and unclosed ones. */
@@ -166,19 +189,23 @@ export function scanDoubleBrace(text: string, jinja: boolean): { tags: Tag[]; pr
     }
     const close = kind === "{" ? (triple ? "}}}" : "}}") : kind === "%" ? "%}" : "#}";
     const innerStart = start + (triple ? 3 : 2);
-    const end = text.indexOf(close, innerStart);
-    // A newline or another opener before the close means this tag was never closed.
-    const nextOpen = kind === "#" ? -1 : text.slice(innerStart).search(/\{\{|\{%/);
-    const nextOpenAt = nextOpen === -1 ? -1 : innerStart + nextOpen;
-    if (end === -1 || (nextOpenAt !== -1 && nextOpenAt < end)) {
+    const isComment = kind === "#" || (kind === "{" && text[innerStart] === "!");
+    const end = kind === "#" ? text.indexOf(close, innerStart) : findTagClose(text, innerStart, close, jinja, !isComment);
+    if (end === -1) {
       const lineEnd = text.indexOf("\n", start);
-      const isComment = kind === "{" && text[innerStart] === "!";
+      const sliceEnd = lineEnd === -1 ? text.length : lineEnd;
+      const slice = text.slice(innerStart, sliceEnd);
+      const vars = isComment
+        ? []
+        : kind === "{"
+          ? expressionVars(slice)
+          : jinjaStatement(slice, start, sliceEnd, text.slice(start, sliceEnd)).vars;
       problems.push({
         kind: "unclosed",
         start,
-        end: lineEnd === -1 ? text.length : lineEnd,
+        end: sliceEnd,
         message: `"${text.slice(start, innerStart)}" is never closed with "${close}".`,
-        vars: kind === "{" && !isComment ? expressionVars(text.slice(innerStart, lineEnd === -1 ? text.length : lineEnd)) : [],
+        vars,
       });
       i = innerStart;
       continue;
@@ -200,7 +227,7 @@ export function scanDoubleBrace(text: string, jinja: boolean): { tags: Tag[]; pr
       tags.push(tag);
       // Skip everything inside {% raw %}...{% endraw %}.
       if (tag.kind === "open" && tag.block === "raw") {
-        const endRaw = /\{%-?\s*endraw\s*-?%\}/.exec(text.slice(i));
+        const endRaw = /\{%[-+]?\s*endraw\s*[-+]?%\}/.exec(text.slice(i));
         if (endRaw) {
           const closeStart = i + endRaw.index;
           i = closeStart + endRaw[0].length;
@@ -253,15 +280,28 @@ export function scanJs(text: string): { tags: Tag[]; problems: SyntaxProblem[] }
   return { tags, problems };
 }
 
+/** Blanks `{{...}}`, `{{{...}}}`, `{%...%}`, `{#...#}` and `{% raw %}...{% endraw %}` blocks while keeping newlines. */
+export function stripDoubleBraceTags(text: string): string {
+  return text.replace(
+    /\{\{!--[\s\S]*?--\}\}|\{#[\s\S]*?#\}|\{%[-+]?\s*raw\s*[-+]?%\}[\s\S]*?\{%[-+]?\s*endraw\s*[-+]?%\}|\{\{\{[\s\S]*?\}\}\}|\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}/g,
+    (s) => s.replace(/[^\n]/g, " "),
+  );
+}
+
 /** Which syntaxes appear in a template. `prose` has code blocks masked out. */
 export function detectSyntaxes(text: string, prose: string): Set<Syntax> {
   const found = new Set<Syntax>();
-  const doubles = [...text.matchAll(/\{\{(?!\{)([\s\S]*?)\}\}/g)].map((m) => m[1]!);
-  // A filter (`{{ name | upper }}`) is Jinja; Handlebars only uses pipes in `as |item|` block params.
-  const filter = doubles.some((inner) => !/^\s*[#^/!>]/.test(inner) && /(?:^|[^|])\|(?:[^|]|$)/.test(inner));
-  if (/\{%/.test(text) || /\{#[\s\S]*?#\}/.test(text) || filter) found.add("jinja");
-  else if (doubles.length > 0 || text.includes("{{")) found.add("mustache");
-  const withoutDouble = prose.replace(/\{\{!--[\s\S]*?--\}\}|\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}|\{#[\s\S]*?#\}/g, (s) => s.replace(/[^\n]/g, " "));
+  const noHbsComments = text.replace(/\{\{!--[\s\S]*?--\}\}/g, (s) => s.replace(/[^\n]/g, " "));
+  const doubles = [...noHbsComments.matchAll(/\{\{(?!\{)([\s\S]*?)\}\}/g)].map((m) => m[1]!);
+  // A filter (`{{ name | upper }}`) is Jinja; Handlebars only uses pipes in `as |item|` block params or quoted args.
+  const filter = doubles.some((inner) => {
+    if (/^\s*[#^/!>]/.test(inner)) return false;
+    const unquoted = inner.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, "");
+    return /(?:^|[^|])\|(?:[^|]|$)/.test(unquoted);
+  });
+  if (/\{%/.test(noHbsComments) || /\{#[\s\S]*?#\}/.test(noHbsComments) || filter) found.add("jinja");
+  else if (doubles.length > 0 || noHbsComments.includes("{{")) found.add("mustache");
+  const withoutDouble = stripDoubleBraceTags(prose);
   if (withoutDouble.includes("${")) found.add("js");
   const jsonDoubles = found.has("mustache") && !found.has("jinja") && doubles.length > 0 && doubles.every((inner) => /^\s*["'{[]/.test(inner));
   if (scanFString(jsonDoubles ? prose : withoutDouble).length > 0) {
