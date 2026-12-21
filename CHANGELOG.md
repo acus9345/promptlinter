@@ -6,7 +6,7 @@ All notable changes to this project are documented here. This project follows [S
 
 ### Fixed
 
-- Template syntax detection: quoted arguments, Handlebars block params and tags containing quotes no longer make a file look like Jinja, and `{x}` / ``${x}` placeholders are no longer reported inside `{{ }}` tags.
+- Template syntax detection: quoted arguments, Handlebars block params and tags containing quotes no longer make a file look like Jinja, and `{x}` / `${x}` placeholders are no longer reported inside `{{ }}` tags.
 - Tag scanning finds the real closing delimiter when a tag contains quoted text.
 - Directory ignore globs also match the directory itself, so ignored folders are skipped instead of walked.
 
