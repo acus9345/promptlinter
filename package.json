@@ -1,6 +1,6 @@
 {
   "name": "promptlinter",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Lint your LLM prompt templates. Catches unclosed {{tags}} and {% blocks %}, undefined or misspelled variables, unbalanced <xml> sections, leaked API keys, leftover [insert here] text and more. Mustache, Handlebars, Jinja, f-string and ${js} syntax. CLI and library, zero dependencies.",
   "keywords": [
     "prompt",
