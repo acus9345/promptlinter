@@ -1,5 +1,5 @@
 import { RULES, RULE_IDS, type RuleSetting, type Severity } from "./rules.js";
-import { detectSyntaxes, scanDoubleBrace, scanFString, scanJs, stripDoubleBraceTags, type Syntax, type SyntaxProblem, type Tag } from "./syntax.js";
+import { detectSyntaxes, scanDoubleBrace, scanFString, scanJs, stripDoubleBraceTags, stripJsTags, type Syntax, type SyntaxProblem, type Tag } from "./syntax.js";
 import { blank, maskCode, Positions, readFrontmatter } from "./text.js";
 
 export interface LintOptions {
@@ -111,7 +111,7 @@ export function lint(text: string, options: LintOptions = {}): Diagnostic[] {
     problems.push(...r.problems);
   }
   const proseNoDouble = stripDoubleBraceTags(prose);
-  if (syntaxes.has("fstring")) tags.push(...scanFString(explicit ? doc : syntaxes.has("jinja") || syntaxes.has("mustache") ? proseNoDouble : prose));
+  if (syntaxes.has("fstring")) tags.push(...scanFString(explicit ? doc : stripJsTags(syntaxes.has("jinja") || syntaxes.has("mustache") ? proseNoDouble : prose)));
   if (syntaxes.has("js")) {
     const r = scanJs(explicit ? doc : proseNoDouble);
     tags.push(...r.tags);
@@ -140,7 +140,7 @@ export function lint(text: string, options: LintOptions = {}): Diagnostic[] {
   const usedAnywhere = new Set<string>(problems.flatMap((p) => p.vars ?? []));
   const defined = new Set<string>(tags.flatMap((t) => t.defines));
   for (const tag of tags) {
-    if (tag.kind === "comment" || tag.kind === "partial") continue;
+    if (tag.kind === "comment") continue;
     const opaque = stack.some(changesContext);
     const locals = new Set(stack.flatMap((t) => t.locals));
     for (const v of tag.vars) {
@@ -291,7 +291,7 @@ export function lint(text: string, options: LintOptions = {}): Diagnostic[] {
     const run = /\b[A-Z]{2,}[A-Z'’]*(?:\s+[A-Z]{2,}[A-Z'’]*){2,}\b/.exec(line);
     const hit = word ?? run;
     if (hit) report("style/shouting", m.index! + hit.index, m.index! + hit.index + hit[0].length, `"${hit[0]}": ALL-CAPS emphasis tends to make current models overreact. Calm, specific wording (and the reason behind the rule) works better.`);
-    const neg = /^(\s*(?:[-*+]|\d+[.)])?\s*)((?:don'?t|do not|never|avoid)\b.*)$/i.exec(line);
+    const neg = /^(\s*(?:(?:[-*+]|\d+[.)])\s*)?)((?:don'?t|do not|never|avoid)\b.*)$/i.exec(line);
     if (neg && !/\b(?:instead|rather)\b/i.test(line)) {
       const start = m.index! + neg[1]!.length;
       report("style/negative-instruction", start, m.index! + line.trimEnd().length, "This only says what not to do. Say what to do instead (or add it), so the model has something to aim for.");

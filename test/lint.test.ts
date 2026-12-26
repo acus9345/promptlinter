@@ -264,3 +264,51 @@ describe("auto-detection", () => {
     assert.deepEqual(rules(nested, { variables: ["answer"] }), []);
   });
 });
+
+describe("variables in larger expressions", () => {
+  const names = (text: string, variables: string[]) => only(text, "variables/undefined", { variables }).concat(only(text, "variables/unused", { variables })).map((d) => d.message);
+
+  it("knows that a Handlebars subexpression starts with a helper", () => {
+    assert.deepEqual(rules('{{#if (eq kind "a")}}x{{/if}} {{#if (or a (not b))}}y{{/if}} {{fmt x=(upper c)}}', { variables: ["kind", "a", "b", "c"] }), []);
+    assert.deepEqual(names("{{#if (eq kin 1)}}x{{/if}}", ["kind"]).length, 2);
+  });
+
+  it("counts ../, @root and partial arguments as uses", () => {
+    assert.deepEqual(rules("{{#each items}}{{name}} {{../title}} {{@root.user}} {{@index}}{{/each}} {{> footer by=author}}", { variables: ["items", "title", "user", "author"] }), []);
+  });
+
+  it("knows Jinja's built-in functions", () => {
+    assert.deepEqual(rules("{% set ns = namespace(n=0) %}{% for i in range(count) %}{{ i }}{% endfor %}{{ dict(a=1) }}{{ ns.n }}", { variables: ["count"] }), []);
+    assert.deepEqual(rules("{{ range }}", { variables: ["ranges"] }).includes("variables/undefined"), true);
+  });
+
+  it("reads Jinja expressions without a filter or statement", () => {
+    assert.deepEqual(rules('Hi {{ name if name else "there" }}, {{ a ~ b }}', { variables: ["name", "a", "b"] }), []);
+    assert.deepEqual(rules("{{#if a}}x{{else if b}}y{{/if}}", { variables: ["a", "b"] }), []);
+  });
+
+  it("accepts Jinja keywords that touch a parenthesis", () => {
+    assert.deepEqual(rules("{% if(a) %}x{% elif(b) %}y{% endif %}{% call(row) table(rows) %}{{ row.id }}{% endcall %}", { variables: ["a", "b", "rows", "table"] }), []);
+  });
+
+  it("finds the end of ${} expressions that contain braces", () => {
+    assert.deepEqual(rules('Data: ${fmt({ a: x, b: { c: 1 } })} ${y ?? "}"}', { variables: ["fmt", "x", "y"] }), []);
+    assert.deepEqual(rules("Hi ${name and more\nnext }"), ["syntax/unclosed-tag"]);
+  });
+
+  it("reads a frontmatter list that spans several lines", () => {
+    const body = "---\nHello {{ a }} {{ b }}\n";
+    for (const list of ["variables: [\n  a,\n  'b', # last\n]", "variables:\n  [a, b]", "variables:\n  [\n    a,\n    b,\n  ]"]) {
+      assert.deepEqual(rules(`---\n${list}\n${body}`), [], list);
+    }
+    const unused = only("---\nvariables: [\n  a,\n  b\n]\n---\nHello {{ a }}", "variables/unused");
+    assert.deepEqual(unused.map((d) => [d.line, d.column]), [[4, 3]]);
+  });
+
+  it("stays fast on a long line of unclosed tags", () => {
+    const start = performance.now();
+    lint("{% if ".repeat(15_000));
+    lint(`{{ a }}${" ".repeat(60_000)}x`);
+    assert.ok(performance.now() - start < 3000);
+  });
+});

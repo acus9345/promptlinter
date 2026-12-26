@@ -1,3 +1,5 @@
+import { blank } from "./text.js";
+
 /** Placeholder syntaxes promptlinter understands. */
 export type Syntax = "mustache" | "jinja" | "fstring" | "js";
 
@@ -31,6 +33,8 @@ export interface SyntaxProblem {
 const JINJA_KEYWORDS = new Set([
   "and", "or", "not", "in", "is", "if", "else", "true", "false", "none", "null", "undefined", "True", "False", "None", "loop", "self", "super", "varargs", "kwargs",
 ]);
+/** Functions every Jinja template can call. */
+const JINJA_GLOBALS = new Set(["range", "dict", "namespace", "lipsum", "cycler", "joiner"]);
 const HANDLEBARS_BLOCKS = new Set(["if", "each", "unless", "with", "let", "each-in"]);
 const JINJA_BLOCKS = new Set(["if", "for", "block", "macro", "call", "filter", "with", "raw", "autoescape", "trans", "set"]);
 
@@ -50,21 +54,23 @@ export function expressionVars(expr: string): string[] {
     const afterPipe = prev === "|";
     // A keyword argument name: `fn(width=80)`.
     const isKwarg = /^\s*=(?!=)/.test(expr.slice(re.lastIndex)) && /[(,]\s*$/.test(expr.slice(0, m.index));
-    if (isIdent && !afterDot && !afterPipe && !isKwarg && !JINJA_KEYWORDS.has(tok) && tok !== "this") vars.push(tok);
+    if (isIdent && !afterDot && !afterPipe && !isKwarg && !JINJA_KEYWORDS.has(tok) && tok !== "this" && !(JINJA_GLOBALS.has(tok) && /^\s*\(/.test(expr.slice(re.lastIndex)))) vars.push(tok);
     // `is defined` / `is not defined` tests and filter names are not variables either.
     prev = tok === "is" || (afterPipe && tok === "not") ? "|" : tok;
   }
   return [...new Set(vars)];
 }
 
-/** Variables in a Handlebars argument list: `helper a "lit" b=c` → `a`, `c`. */
+/** Variables in a Handlebars argument list: `helper a "lit" b=c (eq d ../e)` → `a`, `c`, `d`, `e`. */
 function handlebarsArgs(args: string): string[] {
   const vars: string[] = [];
   for (const tok of args.match(/(?:[A-Za-z_$][\w$-]*=)?(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\S+/g) ?? []) {
-    if (/^["']/.test(tok) || /^[\d.-]+$/.test(tok) || tok.startsWith("@") || tok.startsWith("..") || tok === "this" || tok === "as") continue;
+    if (/^["']/.test(tok) || /^[\d.-]+$/.test(tok) || tok === "this" || tok === "as") continue;
     if (/^\|.*\|$/.test(tok)) continue;
     const value = tok.includes("=") ? tok.slice(tok.indexOf("=") + 1) : tok;
-    const root = /^(?:this\.)?([A-Za-z_$][\w$-]*)/.exec(value.replace(/^\(/, ""));
+    // `(eq a b)`: the first word of a subexpression is a helper. `../name` and `@root.name` are variables from outside the block.
+    if (value.startsWith("(")) continue;
+    const root = /^(?:this\.|(?:\.\.\/)+|@root\.)?([A-Za-z_$][\w$-]*)/.exec(value);
     if (root && !/^["']/.test(value) && !["true", "false", "null", "undefined", "this"].includes(root[1]!)) vars.push(root[1]!);
   }
   return [...new Set(vars)];
@@ -74,7 +80,8 @@ function mustacheTag(inner: string, start: number, end: number, raw: string): Ta
   const base = { syntax: "mustache" as const, vars: [] as string[], locals: [] as string[], defines: [] as string[], raw, start, end };
   const body = inner.replace(/^~|~$/g, "").trim();
   if (body.startsWith("!")) return { ...base, kind: "comment" };
-  if (body.startsWith(">")) return { ...base, kind: "partial" };
+  // `{{> footer user=name}}`: the arguments are variables, the partial's name is not.
+  if (body.startsWith(">")) return { ...base, kind: "partial", vars: handlebarsArgs(body.slice(1).trim().replace(/^\S+/, "")) };
   if (body.startsWith("#") || body.startsWith("^")) {
     const [word = "", ...rest] = body.slice(1).trim().split(/\s+/);
     const args = rest.join(" ");
@@ -100,8 +107,9 @@ function mustacheTag(inner: string, start: number, end: number, raw: string): Ta
 function jinjaStatement(inner: string, start: number, end: number, raw: string): Tag {
   const base = { syntax: "jinja" as const, vars: [] as string[], locals: [] as string[], defines: [] as string[], raw, start, end };
   const body = inner.replace(/^[-+]|[-+]$/g, "").trim();
-  const [word = "", ...restWords] = body.split(/\s+/);
-  const rest = restWords.join(" ");
+  // The keyword can touch what follows, as in `{% if(x) %}` or `{% call(user) list(users) %}`.
+  const word = /^\w*/.exec(body)![0];
+  const rest = body.slice(word.length).trim().replace(/\s+/g, " ");
   if (word.startsWith("end")) return { ...base, kind: "close", block: word.slice(3) };
   if (word === "else") return { ...base, kind: "else" };
   if (word === "elif") return { ...base, kind: "else", vars: expressionVars(rest) };
@@ -134,8 +142,13 @@ function jinjaStatement(inner: string, start: number, end: number, raw: string):
     return { ...base, kind: "statement", defines: [...names, ...(alias ? [alias] : [])].filter(Boolean) };
   }
   if (word === "include" || word === "extends") return { ...base, kind: "statement" };
+  if (word === "call") {
+    const m = /^\(([^)]*)\)/.exec(rest);
+    const locals = m ? m[1]!.split(",").map((s) => s.trim().replace(/=.*$/, "").trim()).filter(Boolean) : [];
+    return { ...base, kind: "open", block: word, vars: expressionVars(m ? rest.slice(m[0].length) : rest), locals };
+  }
   if (JINJA_BLOCKS.has(word)) {
-    const vars = word === "if" || word === "filter" || word === "call" ? expressionVars(word === "filter" ? "" : rest) : [];
+    const vars = word === "if" ? expressionVars(rest) : [];
     return { ...base, kind: "open", block: word, vars };
   }
   return { ...base, kind: "statement", vars: expressionVars(rest) };
@@ -194,7 +207,8 @@ export function scanDoubleBrace(text: string, jinja: boolean): { tags: Tag[]; pr
     if (end === -1) {
       const lineEnd = text.indexOf("\n", start);
       const sliceEnd = lineEnd === -1 ? text.length : lineEnd;
-      const slice = text.slice(innerStart, sliceEnd);
+      const nextTag = text.slice(innerStart, sliceEnd).search(/\{[{%]/);
+      const slice = text.slice(innerStart, nextTag === -1 ? sliceEnd : innerStart + nextTag);
       const vars = isComment
         ? []
         : kind === "{"
@@ -263,21 +277,52 @@ export function scanFString(text: string): Tag[] {
 export function scanJs(text: string): { tags: Tag[]; problems: SyntaxProblem[] } {
   const tags: Tag[] = [];
   const problems: SyntaxProblem[] = [];
-  const re = /\$\{([^{}\n]*)(\}?)/g;
+  const re = /\$\{/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text))) {
-    const end = m.index + m[0].length;
-    if (!m[2]) {
+    const innerStart = m.index + 2;
+    const close = closingBrace(text, innerStart);
+    if (close === -1) {
+      const end = innerStart + /^[^{}\n]*/.exec(text.slice(innerStart))![0].length;
       problems.push({ kind: "unclosed", start: m.index, end, message: `"\${" is never closed with "}".` });
+      re.lastIndex = end;
       continue;
     }
-    if (!m[1]!.trim()) {
-      problems.push({ kind: "empty", start: m.index, end, message: `Empty placeholder "${m[0]}".` });
+    const end = close + 1;
+    re.lastIndex = end;
+    const raw = text.slice(m.index, end);
+    const inner = text.slice(innerStart, close);
+    if (!inner.trim()) {
+      problems.push({ kind: "empty", start: m.index, end, message: `Empty placeholder "${raw}".` });
       continue;
     }
-    tags.push({ syntax: "js", kind: "var", vars: expressionVars(m[1]!), locals: [], defines: [], raw: m[0], start: m.index, end });
+    // An object key (`{ a: 1 }`) is not a variable.
+    const vars = expressionVars(inner.replace(/([{,]\s*)[A-Za-z_$][\w$]*(?=\s*:)/g, "$1"));
+    tags.push({ syntax: "js", kind: "var", vars, locals: [], defines: [], raw, start: m.index, end });
   }
   return { tags, problems };
+}
+
+/** Offset of the `}` that closes a `${` whose content starts at `from`, on the same line. Skips nested braces and strings. */
+function closingBrace(text: string, from: number): number {
+  let depth = 0;
+  const limit = Math.min(text.length, from + 2000);
+  for (let i = from; i < limit && text[i] !== "\n"; i++) {
+    const ch = text[i]!;
+    if (ch === "{") depth++;
+    else if (ch === "}" && depth-- === 0) return i;
+    else if (ch === '"' || ch === "'") {
+      const string = /^(["'])(?:\\.|(?!\1)[^\\\n])*\1/.exec(text.slice(i, i + 1000));
+      if (string) i += string[0].length - 1;
+    }
+  }
+  return -1;
+}
+
+/** Blanks `${...}` placeholders, so braces inside them don't look like `{single}` ones. */
+export function stripJsTags(text: string): string {
+  for (const t of scanJs(text).tags) text = blank(text, t.start, t.end);
+  return text;
 }
 
 /** Blanks `{{...}}`, `{{{...}}}`, `{%...%}`, `{#...#}` and `{% raw %}...{% endraw %}` blocks while keeping newlines. */
@@ -296,15 +341,17 @@ export function detectSyntaxes(text: string, prose: string): Set<Syntax> {
   // A filter (`{{ name | upper }}`) is Jinja; Handlebars only uses pipes in `as |item|` block params or quoted args.
   const filter = doubles.some((inner) => {
     if (/^\s*[#^/!>]/.test(inner)) return false;
-    const unquoted = inner.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, "");
-    return /(?:^|[^|])\|(?:[^|]|$)/.test(unquoted);
+    const unquoted = inner.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""');
+    if (/(?:^|[^|])\|(?:[^|]|$)/.test(unquoted)) return true;
+    // Handlebars has no operators either: `{{ a if b else c }}` and `{{ a ~ b }}` are Jinja, `{{else if b}}` is not.
+    return !/^\s*else\b/.test(unquoted) && /[\w\])"]\s+(?:if|and|or|[-+*~]|==|!=|[<>]=?)\s+[\w(["]/.test(unquoted);
   });
   if (/\{%/.test(noHbsComments) || /\{#[\s\S]*?#\}/.test(noHbsComments) || filter) found.add("jinja");
   else if (doubles.length > 0 || noHbsComments.includes("{{")) found.add("mustache");
   const withoutDouble = stripDoubleBraceTags(prose);
   if (withoutDouble.includes("${")) found.add("js");
   const jsonDoubles = found.has("mustache") && !found.has("jinja") && doubles.length > 0 && doubles.every((inner) => /^\s*["'{[]/.test(inner));
-  if (scanFString(jsonDoubles ? prose : withoutDouble).length > 0) {
+  if (scanFString(stripJsTags(jsonDoubles ? prose : withoutDouble)).length > 0) {
     found.add("fstring");
     // In f-string templates `{{"key": "..."}}` is an escaped brace, not a tag: drop the
     // double-brace syntax when none of its tags start like an expression.

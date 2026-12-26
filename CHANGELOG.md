@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Handlebars: the helper of a subexpression (`{{#if (eq kind "a")}}`) is no longer reported as an undefined variable, and `{{../name}}`, `{{@root.name}}` and partial arguments count as uses.
+- Jinja: `range()`, `dict()`, `namespace()` and the other built-in functions aren't undefined variables, `{{ a if b else c }}` and `{{ a ~ b }}` are recognised as Jinja, and `{% if(x) %}` and `{% call(x) f(y) %}` open a block.
+- `${...}` placeholders can contain braces, as in `${JSON.stringify({ a })}`.
+- Frontmatter variable lists can span several lines, the way formatters write long ones. Before, every variable was reported as undefined.
+- Long lines with many unclosed tags are linted at once (100 KB took up to a minute).
+
 ## [0.1.1] - 2026-12-21
 
 ### Fixed

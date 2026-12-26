@@ -34,7 +34,7 @@ export interface Frontmatter {
 
 /**
  * Reads a leading `---` YAML block. Only the parts promptlinter needs are
- * parsed: `variables: [a, b]`, a `- a` list under `variables:` or
+ * parsed: `variables: [a, b]` (on one line or several), a `- a` list under `variables:` or
  * `input_variables:`, or the keys of a Prompty `inputs:` mapping.
  */
 export function readFrontmatter(text: string): Frontmatter {
@@ -59,21 +59,24 @@ export function readFrontmatter(text: string): Frontmatter {
     const head = /^(variables|input_variables|inputs)\s*:\s*(.*)$/.exec(line);
     if (!head) continue;
     variables ??= [];
-    const lineStart = lineStarts[i]!;
     const inline = head[2]!.trim();
-    if (inline.startsWith("[")) {
-      const cleaned = inline.replace(/^\[/, "").replace(/\](?:\s*#.*)?$/, "");
-      let searchFrom = line.indexOf("[") + 1;
-      for (const v of cleaned.split(",")) {
-        const name = v.trim().replace(/^["']|["']$/g, "");
-        if (name) {
+    // Formatters move a long list to the next line: `variables:\n  [a, b]`.
+    const listLine = inline ? i : lines.findIndex((l, j) => j > i && l.trim() !== "");
+    if ((inline || (lines[listLine] ?? "").trim()).startsWith("[")) {
+      // The list may go on over several lines, up to its "]".
+      for (let j = listLine, from = lines[j]!.indexOf("[") + 1; j < lines.length; j++, from = 0) {
+        const part = lines[j]!.slice(from).replace(/(?:^|\s)#.*$/, "");
+        const close = part.indexOf("]");
+        let searchFrom = from;
+        for (const v of (close === -1 ? part : part.slice(0, close)).split(",")) {
+          const name = v.trim().replace(/^["']|["']$/g, "");
+          if (!name) continue;
           variables.push(name);
-          const idx = line.indexOf(name, searchFrom);
-          if (idx >= 0) {
-            if (!positions.has(name)) positions.set(name, lineStart + idx);
-            searchFrom = idx + name.length;
-          }
+          const idx = lines[j]!.indexOf(name, searchFrom);
+          if (!positions.has(name)) positions.set(name, lineStarts[j]! + idx);
+          searchFrom = idx + name.length;
         }
+        if (close !== -1) break;
       }
       continue;
     }
